@@ -26,6 +26,7 @@ local FoodState = {
 	AutoSteal = false,
 	SelectedRarity = "ALL",
 	SelectedZone = "Best Zones",
+	StealMethod = "Tween Pelan",
 	StealDelay = 0.35,
 }
 
@@ -76,6 +77,12 @@ local ClassicBackgroundOptions = {
 	{ Name = "Blue velvet", Color = Color3.fromRGB(18, 28, 68) },
 }
 
+local StealMethodOptions = {
+	{ Name = "MoveTo" },
+	{ Name = "Tween Pelan" },
+	{ Name = "Tween Fast (Anti-Cheat)" },
+}
+
 local SpeedPalette = {
 	PanelBg = Color3.fromRGB(16, 13, 13),
 	PanelBorder = Color3.fromRGB(68, 22, 22),
@@ -121,6 +128,12 @@ local function flushCleanups()
 	end
 end
 
+local function getHumanoid()
+	local char = LocalPlayer.Character
+	if not char then return nil end
+	return char:FindFirstChildOfClass("Humanoid")
+end
+
 local function getRootPart()
 	local char = LocalPlayer.Character
 	if not char then return nil end
@@ -138,7 +151,6 @@ local function getCharacterCurrentSpeed()
 	local root = getRootPart()
 	local velSpeed = root and root.AssemblyLinearVelocity.Magnitude or 0
 
-	-- Hindari pakai angka 16 mentah jika karakter sedang bergerak lebih cepat atau punya speed boost
 	if walkSpeed > 16 then
 		return walkSpeed
 	elseif velSpeed > 18 then
@@ -187,7 +199,7 @@ local function getTreadmillBoostSpeed()
 	return math.clamp(effectiveSpeed, 24, 1500)
 end
 
-local function tweenRootTo(targetCFrame, speed)
+local function tweenRootTo(targetCFrame, speed, maxDuration)
 	local root = getRootPart()
 	if not root or not targetCFrame then return false end
 
@@ -198,7 +210,7 @@ local function tweenRootTo(targetCFrame, speed)
 		return true
 	end
 
-	local duration = math.clamp(dist / math.max(activeSpeed, 20), 0.04, 5)
+	local duration = math.clamp(dist / math.max(activeSpeed, 20), 0.04, maxDuration or 5)
 	local tween = TweenService:Create(
 		root,
 		TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
@@ -224,6 +236,65 @@ local function tweenRootTo(targetCFrame, speed)
 	end
 
 	return true
+end
+
+local function moveToTargetCFrame(targetCFrame, speed)
+	local root = getRootPart()
+	local humanoid = getHumanoid()
+	if not root or not targetCFrame then return false end
+
+	local dist = (root.Position - targetCFrame.Position).Magnitude
+	if dist < 3 then
+		root.CFrame = targetCFrame
+		return true
+	end
+
+	if humanoid and humanoid.Health > 0 then
+		local moveSpeed = math.max(humanoid.WalkSpeed, speed or 24, 24)
+		local deadline = os.clock() + math.clamp((dist / moveSpeed) + 1.2, 0.4, 5.5)
+
+		while not ScriptDestroyed and os.clock() < deadline do
+			root = getRootPart()
+			humanoid = getHumanoid()
+			if not root or not humanoid or humanoid.Health <= 0 then
+				break
+			end
+
+			local currentDist = (root.Position - targetCFrame.Position).Magnitude
+			if currentDist <= 4.5 then
+				return true
+			end
+
+			pcall(function()
+				humanoid:MoveTo(targetCFrame.Position)
+			end)
+			task.wait(0.08)
+		end
+	end
+
+	root = getRootPart()
+	if root and (root.Position - targetCFrame.Position).Magnitude > 6 then
+		root.CFrame = targetCFrame
+	end
+
+	return true
+end
+
+local function navigateToCFrame(targetCFrame, baseSpeed)
+	local method = FoodState.StealMethod
+
+	if method == "MoveTo" then
+		return moveToTargetCFrame(targetCFrame, baseSpeed)
+	elseif method == "Tween Fast (Anti-Cheat)" then
+		local fastSpeed = math.clamp(baseSpeed * 1.45, 95, 650)
+		local ok = tweenRootTo(targetCFrame, fastSpeed, 2.5)
+		task.wait(0.03)
+		return ok
+	else
+		-- Default: Tween Pelan
+		local slowSpeed = math.clamp(baseSpeed * 0.55, 24, 140)
+		return tweenRootTo(targetCFrame, slowSpeed, 5.5)
+	end
 end
 
 local function getRarityOptions()
@@ -354,7 +425,6 @@ local function resolveBestZoneByCharSpeed(zones)
 		return best
 	end
 
-	-- Fallback proporsional ke kecepatan karakter (bukan base 16 mentah)
 	local scaled = math.clamp((charSpeed - 16) / 14, 0, 1)
 	local targetIdx = math.clamp(math.floor(scaled * (#zones - 1) + 0.5) + 1, 1, #zones)
 	return zones[targetIdx]
@@ -513,22 +583,22 @@ local function executeAutoStealCycle()
 
 	local speed = getTreadmillBoostSpeed()
 
-	tweenRootTo(SAFE_CF, speed)
+	navigateToCFrame(SAFE_CF, speed)
 	task.wait(0.05)
 
 	if zoneTarget and zoneTarget.CFrame then
-		tweenRootTo(zoneTarget.CFrame + Vector3.new(0, 2, 0), speed)
+		navigateToCFrame(zoneTarget.CFrame + Vector3.new(0, 2, 0), speed)
 		task.wait(0.04)
 	end
 
-	tweenRootTo(fruitCf + Vector3.new(0, 2, 0), speed)
+	navigateToCFrame(fruitCf + Vector3.new(0, 2, 0), speed)
 	task.wait(0.06)
 
 	local root = getRootPart()
 	triggerFruitInteraction(fruit, root)
 	task.wait(0.1)
 
-	tweenRootTo(SAFE_CF, speed)
+	navigateToCFrame(SAFE_CF, speed)
 end
 
 task.spawn(function()
@@ -2220,6 +2290,20 @@ local function attachFoodContent(foodPage)
 		end
 	)
 
+	createDropdownRow(
+		foodSection.Body,
+		"FoodMethodStealDropdown",
+		"Method Steal",
+		StealMethodOptions,
+		4,
+		function(chosen)
+			FoodState.StealMethod = chosen.Name
+		end,
+		function()
+			foodSection.Refresh()
+		end
+	)
+
 	foodSection.Refresh()
 end
 
@@ -2589,3 +2673,4 @@ BlackLoadingScreen.Play(rootGui, LoaderConfig, function()
 		end
 	end)
 end)
+ 
